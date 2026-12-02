@@ -1,0 +1,52 @@
+generator:
+  _target_: nhvsing.model.NHVSingV3
+  vocoder_cfg:
+    hop_size: 240
+    in_channels: 80
+    conv_channels: 256
+    kernel_size: 3
+    dilation_size: 1
+    group_size: 8
+    use_causal: false
+    sample_rate: 48000
+    noise_std: 0.03
+    use_weight_norm: false
+    f0_upsample: linear
+    n_harmonic: 200
+    excit_phase_jitter: false
+  ltv_filter_cfg:
+    hop_size: 240
+    in_channels: 80
+    conv_channels: 256
+    kernel_size: 3
+    dilation_size: 1
+    group_size: 8
+    use_causal: false
+    ccep_size: 256
+    ccep_size_noise: 256
+    fft_size: 1024
+    n_ltv_layers: 2
+    use_quef_norm: true
+    quef_norm_alpha: 1.0
+    use_shared_trunk: true
+    use_hard_vuv: true
+    use_v3: true
+    ola_mode: hann
+data:
+  feat_names:
+  - mel
+  sample_rate: 48000
+  hop_size: 240
+  mel:
+    num_mels: 80
+    fft_size: 1024
+    win_length: 960
+    hop_size: 240
+    fmin: 30.0
+    fmax: 24000.0
+    eps: 1.0e-10
+    log_base: 10
+nhvsing:
+  source_ckpt: 000400epoch.pth
+  epoch: 400
+  config: config_nnsvs_48k_polish.yaml
