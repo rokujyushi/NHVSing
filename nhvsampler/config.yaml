@@ -1,0 +1,39 @@
+# NHVSampler のサーバー設定。相対パスはこのファイルの場所から。
+host: 127.0.0.1
+port: 8573
+device: cpu                 # cpu / cuda(torch・onnxruntime-gpu)/ dml(onnxruntime-directml、ONNX のみ)
+threads: 0                  # 推論スレッド数(0 = ライブラリ任せ)
+max_workers: 2              # 同時に合成するノート数
+preload: true               # 起動時に default_model を読んでおく
+max_loaded_models: 0        # 同時に読み込んでおくモデル数の上限(0 = 無制限。超えたら古いものから解放)
+
+output_sample_rate: 44100   # 書き出す wav(UTAU の wavtool に渡る)。モデルと違えば変換する
+f0_extractor: harvest       # 原音の F0(無声判定と modulation に使う): harvest / dio / none
+f0_range: [50.0, 1100.0]
+cache_dir: null             # null = 原音の隣に <名前>_<仕様>.nhvs.npz。フォルダを書けばそこへまとめる
+default_flags:
+  P: 86                     # ピーク正規化の強さ(フラグ P で上書き)
+
+# 使うモデル。フラグ Hm<n> は上から 0, 1, 2 … 番目を選ぶ。音源フォルダに nhvsampler.yaml
+# (中身は `model: <name>`)を置くとその音源の既定になる。どちらもなければ default_model。
+# format を省くと path から判定する(vocoder.yaml → diffsinger、vocoder_model.yaml → nnsvs、.onnx → onnx)。
+default_model: nhv_v3_2
+models:
+  # NHVSing V3.2(44.1 kHz / hop 256 / 128 ln-mel = DiffSinger の mel)。学習スナップショット + 学習 config
+  - name: nhv_v3_2
+    format: nhvsing
+    ckpt: ../exported_models/v3_2/nhv_v3_2.pth
+    config: ../config_v3_2.yaml
+
+  # 同じ重みの ONNX 版(torch なしで動く)。mel の仕様は学習 config から
+  - name: nhv_v3_2_onnx
+    path: ../exported_models/v3_2/nhv_v3_2.onnx
+    config: ../config_v3_2.yaml
+
+  # nnsvs の packed model(export_nnsvs.py の出力。48 kHz / hop 240 / 80 log10-mel)
+  - name: nnsvs48k
+    path: ../exported_models/nnsvs48k
+
+  # DiffSinger / OpenUtau のボコーダーパッケージ(vocoder.yaml + onnx)。例: pc-nsf-hifigan
+  # - name: pc_nsf_hifigan
+  #   path: C:/path/to/OpenUtau/Dependencies/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02

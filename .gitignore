@@ -70,3 +70,10 @@ temp/
 build/
 dist/
 *.egg-info/
+
+# NHVSampler (Rust) build outputs and feature caches
+nhvsampler-rs/target/
+*.nhvs
+*.nhvs.npz
+nhvsampler-rs/*.exe
+nhvsampler-rs/*.7z

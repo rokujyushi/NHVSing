@@ -1,0 +1,60 @@
+# NHVSampler の設定。exe の隣に置く。相対パスはこのファイルの場所から。
+host: 127.0.0.1
+port: 8573
+threads: 0                  # 1 セッションの推論スレッド数(0 = 自動: コア数を max_workers で割る)
+max_workers: 4              # 同時に合成するノート数(= 1 モデルあたりの推論セッション数)。増やすと並列処理は速くなるが 1 ノート単独は遅くなる
+device: cpu                 # cpu / dml(DirectML で GPU。Windows だけ。exe の隣に DirectML.dll が要る)。モデルごとに device: で変えられる
+                            # dml で推論できないモデル(NHVSing の ONNX など)は、読み込み時に試して自動で cpu に切り替える
+gpu_device_id: 0            # dml で使う GPU の番号
+gpu_workers: 2              # dml のとき同時に GPU で推論する数(1 モデルあたり)
+preload: true              # サーバー起動時に default_model を読んでおく
+max_loaded_models: 0        # 同時に読み込んでおくモデル数の上限(0 = 無制限。超えたら古いものから解放)
+idle_exit_minutes: 0        # この分数使われなければサーバーを終了する(0 = 終了しない)
+server_console: true        # 自動で起動したサーバーのログをウィンドウに出す
+
+output_sample_rate: 44100   # 書き出す wav(UTAU の wavtool に渡る)。モデルと違えば変換する
+f0_extractor: yin           # 原音の F0(無声判定と modulation に使う): yin / none
+f0_range: [50.0, 1100.0]
+cache_dir: null             # 原音の特徴量のキャッシュ(null = この設定ファイルの隣の cache フォルダ)。原音の中身で見分ける
+write_f0_sidecar: true      # resampler が出力 wav の隣に音高(<wav>.nhvf0)を書く。nhvwavtool が正確な音高で合成し直すのに使う
+wavtool_model: null         # nhvwavtool が使うモデル(null = default_model)
+wavtool_blend: sum          # nhvwavtool が重なったノートを混ぜる方法: sum(2 つの音を足す。波形を重ねるのに近い)/
+                            # morph(スペクトルの形と音高を前の音から次の音へ補間する。重なりの間も 1 つの声で移る)
+bypass_resampler: false     # バイパスモード(nhvwavtool 専用)。resampler は合成せず mel とフラグを <wav>.nhvmel に書き、
+                            # wav は無音にする。合成は nhvwavtool の 1 回だけになる(1 ノート約 140 ms 速い)。
+                            # 切り替えはフラグ Hb(Hb1 = オン、Hb0 = オフ。OpenUtau では表情 nbyp)がおすすめ。
+                            # ここを true にするのはフラグがないときの既定。ほかの wavtool では無音になり、
+                            # 変えたら OpenUtau のキャッシュを消す必要がある(フラグなら不要)
+default_flags:
+  P: 86                     # ピーク正規化の強さ(フラグ P で上書き)
+
+# 使うモデル。フラグ Hm<n> は上から 0, 1, 2 … 番目を選ぶ。音源フォルダに nhvsampler.yaml
+# (中身は `model: <name>`)を置くとその音源の既定になる。どちらもなければ default_model。
+# format を省くと path から判定する:
+#   フォルダに vocoder.yaml        → diffsinger(OpenUtau / DiffSinger のボコーダーパッケージ)
+#   フォルダに vocoder_model.yaml  → nnsvs(vocoder_model.onnx が要る。export_nnsvs_onnx.py で作る)
+#   .onnx ファイル                 → onnx(mel に仕様を書く)
+#
+# モデルは同梱していない。入手先は README の「ボコーダーの入手」。下の例は exe の隣に exported_models フォルダを
+# 作ってそこへ置いた場合。置いていないモデルは、使おうとしたときにだけエラーになる。
+default_model: nhv_v3_2
+models:
+  # NHVSing V3.2(wavtechyukky/NHVSing の exported_models/v3_2)。DiffSinger と同じ 44.1 kHz / hop 256 / 128 ln-mel
+  - name: nhv_v3_2
+    path: exported_models/v3_2/nhv_v3_2.onnx
+    mel: {style: diffsinger, sample_rate: 44100, hop_size: 256, fft_size: 2048, win_size: 2048,
+          num_mels: 128, fmin: 40, fmax: 16000, log_base: e}
+
+  # 同じ重みの hop 512 入力版(V3X)
+  - name: nhv_v3_2x
+    path: exported_models/v3_2/nhv_v3_2x.onnx
+    mel: {style: diffsinger, sample_rate: 44100, hop_size: 512, fft_size: 2048, win_size: 2048,
+          num_mels: 128, fmin: 40, fmax: 16000, log_base: e}
+
+  # nnsvs の packed model(48 kHz / hop 240 / 80 log10-mel。export_nnsvs.py + export_nnsvs_onnx.py で作る)
+  - name: nnsvs48k
+    path: exported_models/nnsvs48k
+
+  # pc-nsf-hifigan(openvpi/vocoders の Releases)。展開したフォルダか、OpenUtau の Dependencies の下のフォルダ
+  - name: pc_nsf_hifigan
+    path: C:/path/to/OpenUtau/Dependencies/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02

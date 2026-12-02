@@ -1,0 +1,47 @@
+# NHVSampler(nhvsampler-rs)を Windows / Linux / macOS 向けにビルドする。
+# Actions のページから手動で動かすか、nhvsampler-rs を変えて push すると動く。成果物は Artifacts に上がる。
+name: nhvsampler
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["nhvsampler-rs/**", ".github/workflows/nhvsampler.yml"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: macos-14, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: nhvsampler-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nhvsampler-rs
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: パッケージにまとめる
+        run: |
+          mkdir -p dist/nhvsampler
+          cd target/release
+          # 実行ファイルと、隣に要るライブラリ(Windows は DirectML.dll。ONNX Runtime が動的ならその .so / .dylib も)
+          for f in nhvsampler nhvsampler.exe nhvwavtool nhvwavtool.exe *.dll *.so *.so.* *.dylib; do
+            [ -f "$f" ] && cp "$f" ../../dist/nhvsampler/
+          done
+          cd ../..
+          cp nhvsampler_config.yaml nhvsampler.yaml README.md THIRD_PARTY_NOTICES.txt dist/nhvsampler/
+          [ -f LICENSE ] && cp LICENSE dist/nhvsampler/ || true
+          ls -l dist/nhvsampler
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nhvsampler-${{ matrix.name }}
+          path: nhvsampler-rs/dist/nhvsampler

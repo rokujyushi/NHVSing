@@ -1,0 +1,171 @@
+# OpenUtau の resampler マニフェスト(nhvsampler.exe の隣に置く)。
+# 表情(expression)として編集したフラグを UST のフラグに書き出す。既定値のときは書き出さないので、
+# nhvsampler_config.yaml の default_flags や音源ごとの設定がそのまま効く。
+# キーと略称は 4 文字以内。OpenUtau 標準の表情と重ならないよう、gen 以外は n で始める。
+expression_filter: true
+expressions:
+  gen:
+    name: gender (formant)
+    abbr: gen
+    type: Numerical
+    min: -400
+    max: 400
+    default_value: 0
+    is_flag: true
+    flag: g
+    skip_output_if_default: true
+  ntun:
+    name: t - tuning (cent)
+    abbr: ntun
+    type: Numerical
+    min: -1200
+    max: 1200
+    default_value: 0
+    is_flag: true
+    flag: t
+    skip_output_if_default: true
+  nnrm:
+    name: P - peak normalize
+    abbr: nnrm
+    type: Numerical
+    min: 0
+    max: 100
+    default_value: 86
+    is_flag: true
+    flag: P
+    skip_output_if_default: true
+  nbre:
+    name: Hn - breath (noise)
+    abbr: nbre
+    type: Numerical
+    min: 0
+    max: 500
+    default_value: 100
+    is_flag: true
+    flag: Hn
+    skip_output_if_default: true
+  nvoi:
+    name: Hh - voice core (harmonic)
+    abbr: nvoi
+    type: Numerical
+    min: 0
+    max: 200
+    default_value: 100
+    is_flag: true
+    flag: Hh
+    skip_output_if_default: true
+  nten:
+    name: Hs - tension
+    abbr: nten
+    type: Numerical
+    min: -100
+    max: 100
+    default_value: 0
+    is_flag: true
+    flag: Hs
+    skip_output_if_default: true
+  ngrl:
+    name: Hr - growl (roughness)
+    abbr: ngrl
+    type: Numerical
+    min: 0
+    max: 100
+    default_value: 0
+    is_flag: true
+    flag: Hr
+    skip_output_if_default: true
+  nund:
+    name: Hu - undertone
+    abbr: nund
+    type: Numerical
+    min: 0
+    max: 100
+    default_value: 0
+    is_flag: true
+    flag: Hu
+    skip_output_if_default: true
+  namp:
+    name: Ha - pitch to volume
+    abbr: namp
+    type: Numerical
+    min: 0
+    max: 100
+    default_value: 0
+    is_flag: true
+    flag: Ha
+    skip_output_if_default: true
+  nlc:
+    name: Hl - low cut (Hz, 0 = off)
+    abbr: nlc
+    type: Numerical
+    min: 0
+    max: 2000
+    default_value: 0
+    is_flag: true
+    flag: Hl
+    skip_output_if_default: true
+  nhc:
+    name: Hc - high cut (Hz, 0 = off)
+    abbr: nhc
+    type: Numerical
+    min: 0
+    max: 22000
+    default_value: 0
+    is_flag: true
+    flag: Hc
+    skip_output_if_default: true
+  nlop:
+    name: He - loop instead of stretch
+    abbr: nlop
+    type: Options
+    min: 0
+    max: 1
+    default_value: 0
+    is_flag: true
+    options:
+    - ""
+    - He
+    skip_output_if_default: true
+  nreg:
+    name: G - rebuild feature cache
+    abbr: nreg
+    type: Options
+    min: 0
+    max: 1
+    default_value: 0
+    is_flag: true
+    options:
+    - ""
+    - G
+    skip_output_if_default: true
+  # バイパスモード(nhvwavtool 専用)。"" = 設定ファイルの bypass_resampler、Hb1 = オン、Hb0 = オフ。
+  # nhvwavtool を使うトラックだけオンにする。フラグはキャッシュの見分けに入るので、切り替えてもキャッシュを消さなくてよい
+  nbyp:
+    name: Hb - bypass (nhvwavtool only)
+    abbr: nbyp
+    type: Options
+    min: 0
+    max: 2
+    default_value: 0
+    is_flag: true
+    options:
+    - ""
+    - Hb1
+    - Hb0
+    skip_output_if_default: true
+  # モデル選択。選択肢は nhvsampler_config.yaml の models の順(0 始まり)に合わせて増減する
+  nmdl:
+    name: Hm - model
+    abbr: nmdl
+    type: Options
+    min: 0
+    max: 4
+    default_value: 0
+    is_flag: true
+    options:
+    - ""
+    - Hm0
+    - Hm1
+    - Hm2
+    - Hm3
+    skip_output_if_default: true

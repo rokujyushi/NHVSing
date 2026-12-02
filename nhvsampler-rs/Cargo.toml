@@ -1,0 +1,24 @@
+[package]
+name = "nhvsampler"
+version = "0.1.0"
+edition = "2021"
+description = "UTAU resampler driven by neural vocoders (DiffSinger / nnsvs / NHVSing ONNX)"
+license = "MIT"
+
+[dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-17"] }
+realfft = "3.5"
+hound = "3.5"
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+serde_json = "1"
+
+# DirectML(device: dml)は Windows だけ。ほかの OS では cpu で動く
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["directml"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
