@@ -70,3 +70,6 @@ temp/
 build/
 dist/
 *.egg-info/
+
+# Evaluation results name the voicebanks and songs used: keep them local
+eval_results/

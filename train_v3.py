@@ -818,6 +818,15 @@ def run(args, force_restart: bool = False):
     harmonic_penalty_start = cfg['training'].get('harmonic_penalty_start', 0)
     if harmonic_penalty_scale > 0:
         print(f"harmonic_penalty_scale={harmonic_penalty_scale}, start={harmonic_penalty_start}: unvoiced harmonic penalty enabled")
+    # NHVGlottal: 有声区間で雑音枝が声帯枝を上回る分への罰則(nhvsing.glottal.voiced_noise_penalty)。
+    # キーが無ければ無効(既存モデルの挙動は不変)。
+    vnp_scale = cfg['training'].get('voiced_noise_penalty_scale', 0.0)
+    vnp_start = cfg['training'].get('voiced_noise_penalty_start', 0)
+    vnp_bands = cfg['training'].get('voiced_noise_penalty_bands', [[300.0, 4000.0, 6.0], [4000.0, 8000.0, 0.0]])
+    if vnp_scale > 0:
+        from nhvsing.glottal import voiced_noise_penalty
+        model.keep_parts = True
+        print(f"voiced_noise_penalty: scale={vnp_scale}, start={vnp_start}, bands={vnp_bands}")
     adversarial_start = cfg['training']['adversarial_start']
     # 最終「縞消し」フェーズ: adversarial_end 以降の epoch は D更新も G側 adv/FM も止めて
     # 純再構成(mel+STFT+envelope)で仕上げる。MPD+MRD が作る高周波の縞は純再構成の
@@ -915,6 +924,7 @@ def run(args, force_restart: bool = False):
         stft_loss_epoch, loss_g_epoch = 0, 0
         loss_real_epoch, loss_fake_epoch, loss_d_epoch, loss_f_epoch, loss_env_epoch = 0, 0, 0, 0, 0
         loss_harm_pen_epoch = 0
+        loss_vnp_epoch = 0
         loss_mel_epoch = 0.0
         # sub-disc 群別の寄与（adv=generator を騙す側, d=disc real+fake）。
         # grp1=MSD, grp2=複素STFT or MPD, wn=WaveNet(自前 disc のみ)。ラベルは sub_labels。
@@ -967,6 +977,9 @@ def run(args, force_restart: bool = False):
             if use_v3:
                 # V3: harmonic を uv で hard gate。harmonic_penalty は不要(scale=0)。
                 est_source = model(log_melspc, f0, uv_model, noise_std=effective_noise_std)
+                if vnp_scale > 0:
+                    vnp_harm, vnp_noise = model.last_parts
+                    model.last_parts = None
             elif harmonic_penalty_scale > 0:
                 est_source, sig_harm, sig_noise = model.forward_train(
                     log_melspc, f0, noise_std=effective_noise_std)
@@ -1136,6 +1149,15 @@ def run(args, force_restart: bool = False):
                     total_loss = total_loss + harm_pen * harmonic_penalty_scale / accum_steps
                     del harm_pen, uv_resampled, valid_mask
 
+                if vnp_scale > 0 and epoch > vnp_start:
+                    with torch.amp.autocast('cuda', enabled=False):
+                        vnp = voiced_noise_penalty(
+                            vnp_harm, vnp_noise, uv[:, 0], (~mask[:, ::hop_size]).float(),
+                            hop_size, mel_sr, vnp_bands)
+                    loss_vnp_epoch += vnp.item()
+                    total_loss = total_loss + vnp * vnp_scale / accum_steps
+                    del vnp
+
                 if adv_active:
                     discriminator.requires_grad_(False)
                     est_p = discriminator(est_source, mel_cond)
@@ -1200,6 +1222,8 @@ def run(args, force_restart: bool = False):
             del est_source, est_source_raw, wav, wav_n, est_n, uv, mel_cond, log_melspc, f0, mask
             if harmonic_penalty_scale > 0:
                 del sig_harm, sig_noise
+            if vnp_scale > 0:
+                del vnp_harm, vnp_noise
 
         toc = time.time()
 
@@ -1214,6 +1238,7 @@ def run(args, force_restart: bool = False):
             'loss_mel', round(loss_mel_epoch, 3),
             'loss_env', round(loss_env_epoch, 3),
             'loss_harm_pen', round(loss_harm_pen_epoch, 5),
+            *(('loss_vnp', round(loss_vnp_epoch, 3)) if vnp_scale > 0 else ()),
             '| adv_' + sub_labels[0], round(adv_msd_epoch / max(1, n_batches), 3),
             'adv_' + sub_labels[1], round(adv_grp2_epoch / max(1, n_batches), 3),
             *(('adv_' + sub_labels[2], round(adv_wn_epoch / max(1, n_batches), 3)) if sub_labels[2] else ()),
@@ -1249,6 +1274,8 @@ def run(args, force_restart: bool = False):
             writer.add_scalar('train/loss_env', loss_env_epoch / n, epoch)
         if harmonic_penalty_scale > 0:
             writer.add_scalar('train/loss_harm_pen', loss_harm_pen_epoch / n, epoch)
+        if vnp_scale > 0:
+            writer.add_scalar('train/loss_vnp', loss_vnp_epoch / n, epoch)
 
         eval_loss, eval_env_loss = evaluate(model, test_list, stft_loss_fn, cfg, device)
         writer.add_scalar('test/stft', eval_loss, epoch)

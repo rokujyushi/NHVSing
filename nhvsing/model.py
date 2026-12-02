@@ -1,12 +1,16 @@
+import math
 import os
 import torch
 import torch.nn as nn
 from torch.nn.utils import parametrize, parametrizations
 
-from .onnx_model import NHVConvsONNX, NHVConvsShared
+from .onnx_model import NHVConvsONNX, NHVConvsShared, GlottalConvs
 from .layers import F0Embedder
 from .dsp import (generate_impulse_train, generate_impulse_train_v3beta,
                  complex_cepstrum_to_imp, ltv_fir, hann_ltv_fir)
+from .glottal import (build_lf_table, generate_glottal_source, reflection_to_lpc,
+                      allpole_to_imp, hann_ltv_fir_causal, cepstrum_to_allpole,
+                      cepstrum_to_minphase_imp)
 
 
 def repeat_interpolate(x: torch.Tensor, frame_size: int) -> torch.Tensor:
@@ -32,6 +36,8 @@ def select_model_class(vocoder_cfg: dict, ltv_filter_cfg: dict):
     > use_shared_trunk(V2 legacy)> NHVSing(V1 legacy)。
     ※ use_v6 は既存 ckpt の config 互換のため V3 にマップ(公開版では中間世代 V4/V5 を削除)。
     """
+    if ltv_filter_cfg.get('use_glottal', False):       # prototype: glottal source + vocal-tract filter
+        return NHVGlottal
     if ltv_filter_cfg.get('use_v3x', False):           # V3X: hop512 入力 → 内部で 256 補間
         return NHVSingV3X
     if (ltv_filter_cfg.get('use_v3', False) or ltv_filter_cfg.get('use_v6', False)
@@ -402,3 +408,125 @@ class NHVSingV3X(NHVSingV3):
         cf0 = _up_lin_c(cf0_512)
         uv  = _up_hold_c(uv_512)[..., :cf0.shape[-1]]
         return super().forward_train(mel, cf0, uv, no_dsp_grad, noise_std)
+
+
+class NHVGlottal(NHVSingV3):
+    """NHVSing with an explicit glottal source and vocal-tract filter (prototype).
+
+    The voiced branch of V3 (flat pulse -> black-box cepstral filter) becomes
+        LF glottal pulse (shape parameter Rd) -> all-pole vocal-tract filter x gain
+    so the parameters between analysis and synthesis have a meaning and can be edited:
+    Rd for vocal effort, the tract filter for formants / vowel morphing. The noise branch,
+    the uv hard gate, the Hann WOLA and the forward signature are those of V3, so
+    train_v3.py drives it unchanged (it is a NHVSingV3 subclass on purpose).
+
+    analyze(mel)                     -> parameter dict (per frame)
+    synthesize(params, cf0, uv, ...) -> waveform; edit the dict in between
+
+    Config (model.ltv_filter): use_glottal: true, lpc_order, tract_fft_size, tract_gamma,
+    rd_min, rd_max, n_rd, gain_init.
+    """
+
+    def __init__(self, vocoder_cfg: dict, ltv_filter_cfg: dict):
+        super().__init__(vocoder_cfg, ltv_filter_cfg)
+        self.lpc_order      = int(ltv_filter_cfg.get('lpc_order', 44))
+        self.tract_fft_size = int(ltv_filter_cfg.get('tract_fft_size', 2048))
+        # pole radius limit: bandwidth floor -ln(gamma)*fs/pi (0.997 @44.1k = 42 Hz), and the
+        # impulse response has decayed by gamma**tract_fft_size (-53 dB) at the end of the buffer.
+        self.tract_gamma    = float(ltv_filter_cfg.get('tract_gamma', 0.997))
+        self.refl_limit     = float(ltv_filter_cfg.get('refl_limit', 0.999))
+        # how the network describes the tract filter (see GlottalConvs): 'reflection',
+        # 'cepstrum_allpole' (envelope cepstrum -> Levinson -> all-pole) or 'cepstrum_minphase'
+        # (envelope cepstrum used directly as a minimum-phase filter, no all-pole step)
+        self.tract_param    = ltv_filter_cfg.get('tract_param', 'reflection')
+        assert self.tract_param in ('reflection', 'cepstrum_allpole', 'cepstrum_minphase'), self.tract_param
+        # Bound on the resonance gain (1 / (2 * floor) = 74 dB); see glottal.allpole_to_imp.
+        self.tract_floor    = float(ltv_filter_cfg.get('tract_floor', 1e-4))
+        self.log_rd_min     = math.log(float(ltv_filter_cfg.get('rd_min', 0.3)))
+        self.log_rd_max     = math.log(float(ltv_filter_cfg.get('rd_max', 2.7)))
+        self.gain_init      = float(ltv_filter_cfg.get('gain_init', 0.0))      # log gain at init
+        n_rd                = int(ltv_filter_cfg.get('n_rd', 33))
+
+        table_re, table_im = build_lf_table(self.n_harmonic, n_rd, math.exp(self.log_rd_min),
+                                            math.exp(self.log_rd_max))
+        # derived from the config, not learned: keep them out of the state_dict
+        self.register_buffer('lf_re', torch.from_numpy(table_re).float(), persistent=False)
+        self.register_buffer('lf_im', torch.from_numpy(table_im).float(), persistent=False)
+
+        ltv_params = {
+            **ltv_filter_cfg,
+            "kernel_size":   ltv_filter_cfg.get('kernel_size',   vocoder_cfg['kernel_size']),
+            "dilation_size": ltv_filter_cfg.get('dilation_size', vocoder_cfg['dilation_size']),
+            "group_size":    ltv_filter_cfg.get('group_size',    vocoder_cfg['group_size']),
+            "n_ltv_layers":  ltv_filter_cfg.get('n_ltv_layers',  2),
+            "use_causal":    ltv_filter_cfg.get('use_causal',    vocoder_cfg['use_causal']),
+            "lpc_order":     self.lpc_order,
+        }
+        self.convs_onnx = GlottalConvs(ltv_params)          # replaces the V3 heads
+        if vocoder_cfg.get('use_weight_norm', True):
+            self._apply_weight_norm()
+
+    def analyze(self, x: torch.Tensor) -> dict:
+        """mel (B, T, mel_dim) -> per-frame parameters.
+
+        log_rd     (B, 1, T)             log of the LF shape parameter Rd
+        log_gain   (B, T, 1)             log gain of the voiced branch
+        refl       (B, T, lpc_order)     reflection coefficients of the tract filter
+        lpc        (B, T, lpc_order+1)   the same filter as A(z); synthesize() reads this one
+        ccep_noise (B, T, ccep_size)     noise-branch complex cepstrum (as in V3)
+        """
+        tract, rd, gain, ccep_noise = self.convs_onnx(x)
+        log_rd = self.log_rd_min + torch.sigmoid(rd.float()) * (self.log_rd_max - self.log_rd_min)
+        out = {'log_rd': log_rd.transpose(1, 2), 'ccep_noise': ccep_noise}
+        log_gain = (gain.float() + self.gain_init).clamp(-12.0, 8.0)
+        if self.tract_param == 'reflection':
+            refl = torch.tanh(tract.float()) * self.refl_limit
+            out.update(log_gain=log_gain, refl=refl, lpc=reflection_to_lpc(refl))
+        elif self.tract_param == 'cepstrum_allpole':
+            # tract_cep (B, T, K) is kept for inspection; synthesize() reads lpc / log_gain
+            lpc, fit_gain = cepstrum_to_allpole(tract.float(), self.lpc_order)
+            out.update(log_gain=log_gain + fit_gain, lpc=lpc, tract_cep=tract.float())
+        else:
+            out.update(log_gain=log_gain, tract_cep=tract.float())     # synthesize() reads tract_cep
+        return out
+
+    def synthesize(self, params: dict, cf0, uv, noise_std: float = -1.0,
+                   harmonic_gain: float = 1.0, noise_gain: float = 1.0):
+        """Parameters (+ F0, uv) -> (waveform (B, n), voiced part, noise part)."""
+        n_batch, n_frame = params['log_gain'].shape[:2]
+        actual_std = self.noise_std if noise_std < 0 else noise_std
+        z_shape = (n_batch, 1, n_frame * self.hop_size)
+        device = params['log_gain'].device
+        z = torch.normal(0.0, actual_std, z_shape).to(device) if actual_std > 0 \
+            else torch.zeros(z_shape, device=device)
+
+        cf0_resampled = upsample_f0(cf0, self.hop_size, self.f0_upsample)
+        log_rd_resampled = linear_interpolate(params['log_rd'], self.hop_size)
+        start_phase = None
+        if self.training and self.excit_phase_jitter:
+            start_phase = torch.rand(n_batch, 1, 1, device=device, dtype=cf0_resampled.dtype)
+        source = generate_glottal_source(cf0_resampled.float(), log_rd_resampled, self.lf_re,
+                                         self.lf_im, float(self.fs), self.log_rd_min,
+                                         self.log_rd_max, start_phase)
+        source = source * repeat_interpolate((1.0 - uv), self.hop_size)      # hard v/uv gate
+
+        if 'lpc' in params:
+            tract_imp = allpole_to_imp(params['lpc'], torch.exp(params['log_gain']),
+                                       self.tract_fft_size, self.tract_gamma, self.tract_floor)
+        else:
+            tract_imp = cepstrum_to_minphase_imp(params['tract_cep'], torch.exp(params['log_gain']),
+                                                 self.tract_fft_size)
+        sig_harm  = hann_ltv_fir_causal(source, tract_imp, self.hop_size, self.frame_block)
+        sig_noise = self._ltv(z, params['ccep_noise'], self.fft_size_noise)
+
+        if getattr(self, 'keep_parts', False):               # set by the trainer (voiced-noise penalty)
+            self.last_parts = (sig_harm.reshape(n_batch, -1), sig_noise.reshape(n_batch, -1))
+        y = torch.clamp(harmonic_gain * sig_harm + noise_gain * sig_noise, -1, 1)
+        return y.reshape(n_batch, -1), sig_harm, sig_noise
+
+    def _forward_impl(self, x, cf0, uv, no_dsp_grad: bool = False, noise_std: float = -1.0,
+                      harmonic_gain: float = 1.0, noise_gain: float = 1.0):
+        params = self.analyze(x)
+        if no_dsp_grad:
+            params = {k: v.detach() for k, v in params.items()}
+        return self.synthesize(params, cf0, uv, noise_std, harmonic_gain, noise_gain)
